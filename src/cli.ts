@@ -2,15 +2,19 @@
 import { availableParallelism } from 'node:os';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { createInterface } from 'node:readline/promises';
+import { stripVTControlCharacters } from 'node:util';
 import { adapters } from './adapters/index.ts';
 import { parseArgv } from './argv.ts';
 import { runWorkflow } from './run.ts';
+import { discussionBackend, openTranscript, runDiscussion, writeTranscript } from './discuss.ts';
 import type { RunOptions } from './types.ts';
 
 const HELP = `cortex — model-agnostic workflow orchestration
 
 Usage:
   cortex run <script.js> [options] [-- <args passed to the agent CLI>]
+  cortex discuss "<topic>" [--agents 3] [--rounds 2] [--adapter codex]
   cortex adapters
   cortex --help
 
@@ -63,6 +67,7 @@ function main(argv: string[]): Promise<number> {
     }
     return Promise.resolve(0);
   }
+  if (command === 'discuss') return discussCommand(argv.slice(1));
   if (command !== 'run') {
     process.stderr.write(`unknown command "${command}"\n\n${HELP}`);
     return Promise.resolve(2);
@@ -108,6 +113,74 @@ async function runCommand(argv: string[]): Promise<number> {
   }
 
   return summary.status === 'red' ? 1 : 0;
+}
+
+const DISCUSS_HELP = `Usage: cortex discuss "<topic>" [options]
+
+  -a, --adapter <name>  claude | codex | cursor (default: claude)
+  -m, --model <name>    Use the same model for every peer
+      --agents <n>      Number of peers, 2–8 (default: 3)
+      --rounds <n>      Turns per peer, 1–5 (default: 2)
+      --timeout <sec>   Per-turn timeout, 1–3600 (default: 120)
+      --interactive    Pause between rounds: add a message, Enter to skip, /stop to end
+      --independent    Give each peer only its own prior turns, for a matched comparison
+      --transcript <path>  New JSONL file (default: .cortex/discussions/<id>.jsonl)
+      --dry-run        Use placeholder replies without contacting a backend
+`;
+
+async function discussCommand(argv: string[]): Promise<number> {
+  const { positionals, flags, passthrough } = parseArgv(argv);
+  if (flags.has('help') || flags.has('h')) {
+    process.stdout.write(DISCUSS_HELP);
+    return 0;
+  }
+  const valueFlags = ['adapter', 'a', 'model', 'm', 'agents', 'rounds', 'timeout', 'transcript'];
+  const toggles = ['interactive', 'independent', 'dry-run'];
+  const invalid = [...flags].find(([key, value]) =>
+    !(valueFlags.includes(key) && value && !value.startsWith('-')) &&
+    !(toggles.includes(key) && value === undefined));
+  const number = (key: string, fallback: number) => Number(flags.get(key) ?? fallback);
+  const agents = number('agents', 3);
+  const rounds = number('rounds', 2);
+  const timeout = number('timeout', 120);
+  const adapter = flags.get('adapter') ?? flags.get('a') ?? 'claude';
+  const interactive = flags.has('interactive');
+  const independent = flags.has('independent');
+  const topic = positionals.join(' ').trim();
+  const within = (n: number, min: number, max: number) => Number.isInteger(n) && n >= min && n <= max;
+  if (invalid || !topic || passthrough.length || !within(agents, 2, 8) || !within(rounds, 1, 5) ||
+    !within(timeout, 1, 3600) || !Object.hasOwn(adapters, adapter) ||
+    (interactive && (independent || !process.stdin.isTTY))) {
+    process.stderr.write(`Invalid discussion options. Interactive mode needs a terminal and a shared room.\n\n${DISCUSS_HELP}`);
+    return 2;
+  }
+
+  const options = { topic, rounds, independent, peers: Array.from({ length: agents }, (_, i) => `Peer ${i + 1}`) };
+  const model = flags.get('model') ?? flags.get('m');
+  const backend = discussionBackend(adapter, model, timeout * 1000, flags.has('dry-run'));
+  const terminal = interactive ? createInterface({ input: process.stdin, output: process.stderr }) : null;
+  const closed = terminal && new Promise<null>((done) => terminal.once('close', () => done(null)));
+  const askHuman = async () => {
+    if (!terminal || !closed) return null;
+    const answer = await Promise.race([closed, terminal.question('\nYour turn (Enter to skip, /stop to end): ')]);
+    return answer === null || answer.trim() === '/stop' ? null : answer;
+  };
+  try {
+    const transcript = openTranscript(options, adapter, model, flags.get('transcript'));
+    process.stderr.write(`Transcript: ${transcript}\n`);
+    const status = await runDiscussion(options, backend.respond, (message) => {
+      writeTranscript(transcript, { type: 'message', ...message });
+      process.stdout.write(`\n[${message.round}] ${message.speaker}: ${stripVTControlCharacters(message.text)}\n`);
+    }, terminal ? askHuman : undefined).catch((error) => {
+      writeTranscript(transcript, { type: 'end', status: 'failed' });
+      throw error;
+    });
+    writeTranscript(transcript, { type: 'end', status });
+    return 0;
+  } finally {
+    terminal?.close();
+    backend.close();
+  }
 }
 
 function parseArgsValue(raw: string | undefined): unknown {

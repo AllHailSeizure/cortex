@@ -77,6 +77,37 @@ Start a new task after installation so the skill is loaded.
 
 Claude Code reads `.claude-plugin/marketplace.json` on `master`.
 
+## Peer discussion rooms
+
+For a conversation rather than a coding workflow, give Cortex a topic:
+
+```bash
+cortex discuss "What would make a simulation comparison convincing?" --adapter codex --agents 3 --rounds 2
+```
+
+Each peer gets one turn per round. The starting speaker rotates, and each
+reply is visible to the next speaker. Anyone can address anyone. Cortex runs
+the turns but does not assign jobs, demand agreement, or synthesize a verdict.
+Add `--interactive` in a terminal to speak between rounds, press Enter to skip
+your turn, or enter `/stop` to end the room.
+
+To see what dialogue adds, repeat the same command with `--independent`.
+This keeps the model, topic, and number of turns per peer the same, but each
+peer sees only its own earlier replies. Look for ideas or revisions in the
+room trace that respond to something another peer actually said. Compare
+without human interjections if you want a matched run.
+
+- `--dry-run` exercises the room using placeholder replies and needs no model account.
+- `--transcript <path>` writes to a new JSONL file of your choice (default:
+  `.cortex/discussions/<id>.jsonl`). Replies are written as they arrive, so a
+  failed turn does not erase the earlier discussion. Files are local unless
+  you share them.
+- Each turn is a fresh call to the chosen backend, carrying the visible
+  transcript rather than resuming a private session. Live mode sends the topic
+  and visible text to that backend and uses its normal allowance or billing.
+  It starts the backend in an empty directory with Cortex's reader profile
+  and no workflow hooks. Backend restrictions vary; this is not a security sandbox.
+
 ## Writing a workflow
 
 A workflow is a plain `.js` file. It starts with a `meta` literal and then uses injected globals —

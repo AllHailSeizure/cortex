@@ -2,3 +2,5 @@ node_modules/
 .cortex/runs/
 .cortex/worktrees/
 *.log
+
+.cortex/discussions/
