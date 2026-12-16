@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, win32 } from 'node:path';
 import { runProcess, runShellCommand } from './exec.ts';
 
 export type Worktree = {
@@ -24,9 +24,10 @@ export type AgentWorktree = {
 
 /** Basename of the workflow file, extension stripped, sanitized for use as a path segment / branch name. */
 export function workflowSlug(scriptPath: string): string {
-  const stripped = basename(scriptPath).replace(/\.workflow\.(js|mjs|ts)$/, '').replace(/\.(js|mjs|ts)$/, '');
+  // win32.basename recognizes both separators, independently of the host OS.
+  const stripped = win32.basename(scriptPath).replace(/\.workflow\.(js|mjs|ts)$/, '').replace(/\.(js|mjs|ts)$/, '');
   const slug = stripped.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
-  return slug || 'workflow';
+  return !slug || slug === '.' || slug === '..' ? 'workflow' : slug;
 }
 
 export async function createWorktree(cwd: string, scriptPath: string): Promise<Worktree> {

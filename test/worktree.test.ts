@@ -34,6 +34,10 @@ function initRepo(): string {
 test('slugs the workflow filename, stripping .workflow.js and friends', () => {
   assert.equal(workflowSlug('/repo/examples/review.workflow.js'), 'review');
   assert.equal(workflowSlug('C:\\repo\\triage.workflow.mjs'), 'triage');
+  assert.equal(workflowSlug('C:/repo\\mixed.workflow.ts'), 'mixed');
+  assert.equal(workflowSlug('\\\\server\\share\\shared.workflow.js'), 'shared');
+  assert.equal(workflowSlug('/repo/..workflow.js'), 'workflow');
+  assert.equal(workflowSlug('C:/repo\\...workflow.js'), 'workflow');
   assert.equal(workflowSlug('plain.js'), 'plain');
   assert.equal(workflowSlug('weird name!!.workflow.js'), 'weird-name');
 });
