@@ -85,11 +85,27 @@ For a conversation rather than a coding workflow, give Cortex a topic:
 cortex discuss "What would make a simulation comparison convincing?" --adapter codex --agents 3 --rounds 2
 ```
 
-Each peer gets one turn per round. The starting speaker rotates, and each
-reply is visible to the next speaker. Anyone can address anyone. Cortex runs
+Each peer gets one turn per round. No peer sees the other opening replies
+until round two. After that, replies are shared as they arrive. The starting
+speaker rotates, and anyone can address anyone. Cortex runs
 the turns but does not assign jobs, demand agreement, or synthesize a verdict.
 Add `--interactive` in a terminal to speak between rounds, press Enter to skip
 your turn, or enter `/stop` to end the room.
+
+Give each peer a different angle without revealing the briefs to one another:
+
+```bash
+cortex discuss "Should we make the visualizer an add-on?" --adapter codex --agents 2 --rounds 3 --interactive --prompt-briefs
+```
+
+For example, ask Peer 1 for the strongest case for it and Peer 2 to find the
+strongest objection and say what evidence would change their mind. Leave a
+brief blank for an unassigned peer. For repeatable runs, use
+`--briefs-file path/to/briefs.json` instead: a JSON array with one string per
+peer, in peer order. An empty string leaves that peer unassigned.
+Each peer receives only its own brief on each turn. The briefs are not saved
+in the room transcript, but replies are public to the room and a model could
+reveal its brief. Do not put secrets in a brief.
 
 To see what dialogue adds, repeat the same command with `--independent`.
 This keeps the model, topic, and number of turns per peer the same, but each
@@ -104,7 +120,8 @@ without human interjections if you want a matched run.
   you share them.
 - Each turn is a fresh call to the chosen backend, carrying the visible
   transcript rather than resuming a private session. Live mode sends the topic
-  and visible text to that backend and uses its normal allowance or billing.
+  and visible text, plus the current peer's brief if supplied, to that backend
+  and uses its normal allowance or billing.
   It starts the backend in an empty directory with Cortex's reader profile
   and no workflow hooks. Backend restrictions vary; this is not a security sandbox.
 

@@ -1,6 +1,6 @@
 const VALUE_FLAGS = new Set([
   'adapter', 'a', 'model', 'm', 'concurrency', 'c', 'args', 'cwd', 'timeout', 'retries', 'journal',
-  'agents', 'rounds', 'transcript',
+  'agents', 'rounds', 'transcript', 'briefs-file',
 ]);
 
 export type ParsedArgv = {

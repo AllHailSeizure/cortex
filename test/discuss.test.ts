@@ -18,7 +18,7 @@ function participantView(prompt: string): { topic: string; transcript: Message[]
   return JSON.parse(prompt.split('\n').at(-1)!);
 }
 
-test('room peers see exactly what was already said, including a human interjection', async () => {
+test('openings are blind, then room peers see the shared history and human interjection', async () => {
   const captured: Message[] = [];
   const prompts: Message[][] = [];
   const state = await runDiscussion(options, async ({ speaker, round, prompt }) => {
@@ -31,7 +31,16 @@ test('room peers see exactly what was already said, including a human interjecti
   assert.deepEqual(captured.map((x) => x.speaker), [
     'Peer 1', 'Peer 2', 'Peer 3', 'Human', 'Peer 2', 'Peer 3', 'Peer 1',
   ]);
-  assert.deepEqual(prompts, [0, 1, 2, 4, 5, 6].map((size) => captured.slice(0, size)));
+  assert.deepEqual(prompts, [0, 0, 0, 4, 5, 6].map((size) => captured.slice(0, size)));
+});
+
+test('each peer sees only its own brief in both rounds', async () => {
+  const briefs = ['ARGUE-FOR-ALPHA', 'CHALLENGE-ALPHA', ''];
+  await runDiscussion({ ...options, briefs }, async ({ speaker, prompt }) => {
+    const peerIndex = options.peers.indexOf(speaker);
+    briefs.slice(0, 2).forEach((brief, i) => assert.equal(prompt.includes(brief), i === peerIndex));
+    return 'Reply without quoting private instructions';
+  }, () => {});
 });
 
 test('independent baseline uses the same turns but hides all peer replies', async () => {
@@ -76,7 +85,7 @@ test('CLI dry run saves a transcript, validates limits, and never overwrites it'
   assert.deepEqual(rows.at(-1), { type: 'end', status: 'complete' });
   assert.notEqual(cli(cwd, ['--dry-run', '--transcript', path]).status, 0);
   assert.equal(readFileSync(path, 'utf8'), original);
-  for (const args of [['--agents', '0'], ['--rounds', '6'], ['--timeout', '0'], ['--agents'], ['--adapter', 'constructor']]) {
+  for (const args of [['--agents', '0'], ['--rounds', '6'], ['--timeout', '0'], ['--agents'], ['--adapter', 'constructor'], ['--prompt-briefs']]) {
     assert.equal(cli(cwd, ['--dry-run', ...args]).status, 2);
   }
 });
@@ -87,7 +96,8 @@ test('CLI carries actual adapter subprocess replies to peers', (t) => {
   const fixture = `
     const prompt = require('node:fs').readFileSync(0, 'utf8');
     const { transcript } = JSON.parse(prompt.trim().split('\\n').pop());
-    const text = 'Saw ' + transcript.length + ' replies';
+    const brief = prompt.includes('ARGUE-FOR-ALPHA') ? 'for' : prompt.includes('CHALLENGE-ALPHA') ? 'against' : 'none';
+    const text = 'Saw ' + transcript.length + ' replies; brief ' + brief;
     console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text } }));
   `;
   if (process.platform === 'win32') {
@@ -99,8 +109,17 @@ test('CLI carries actual adapter subprocess replies to peers', (t) => {
   }
   const env = { ...process.env, HOME: cwd, USERPROFILE: cwd, PATH: `${cwd}${delimiter}${process.env.PATH}` };
   const path = join(cwd, 'room.jsonl');
-  const result = cli(cwd, ['--adapter', 'codex', '--rounds', '1', '--transcript', path], env);
+  const briefs = join(cwd, 'briefs.json');
+  writeFileSync(briefs, '\uFEFF["ARGUE-FOR-ALPHA","CHALLENGE-ALPHA"]');
+  assert.equal(cli(cwd, ['--dry-run', '--briefs-file', briefs]).status, 2);
+  assert.equal(cli(cwd, ['--dry-run', '--briefs-file', join(cwd, 'missing.json')]).status, 2);
+  const result = cli(cwd, ['--adapter', 'codex', '--agents', '2', '--briefs-file', briefs, '--transcript', path], env);
   assert.equal(result.status, 0, result.stderr);
-  const messages = readFileSync(path, 'utf8').trim().split('\n').map((line) => JSON.parse(line)).slice(1, -1);
-  assert.deepEqual(messages.map((m) => m.text), ['Saw 0 replies', 'Saw 1 replies', 'Saw 2 replies']);
+  const transcript = readFileSync(path, 'utf8');
+  assert.doesNotMatch(transcript, /ARGUE-FOR-ALPHA|CHALLENGE-ALPHA|"briefs"/);
+  const messages = transcript.trim().split('\n').map((line) => JSON.parse(line)).slice(1, -1);
+  assert.deepEqual(messages.map((m) => m.text), [
+    'Saw 0 replies; brief for', 'Saw 0 replies; brief against',
+    'Saw 2 replies; brief against', 'Saw 3 replies; brief for',
+  ]);
 });

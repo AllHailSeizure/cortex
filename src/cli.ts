@@ -123,6 +123,8 @@ const DISCUSS_HELP = `Usage: cortex discuss "<topic>" [options]
       --rounds <n>      Turns per peer, 1–5 (default: 2)
       --timeout <sec>   Per-turn timeout, 1–3600 (default: 120)
       --interactive    Pause between rounds: add a message, Enter to skip, /stop to end
+      --prompt-briefs  With --interactive, ask for one optional private brief per peer
+      --briefs-file <path>  JSON array of briefs in peer order (one string per peer)
       --independent    Give each peer only its own prior turns, for a matched comparison
       --transcript <path>  New JSONL file (default: .cortex/discussions/<id>.jsonl)
       --dry-run        Use placeholder replies without contacting a backend
@@ -134,8 +136,8 @@ async function discussCommand(argv: string[]): Promise<number> {
     process.stdout.write(DISCUSS_HELP);
     return 0;
   }
-  const valueFlags = ['adapter', 'a', 'model', 'm', 'agents', 'rounds', 'timeout', 'transcript'];
-  const toggles = ['interactive', 'independent', 'dry-run'];
+  const valueFlags = ['adapter', 'a', 'model', 'm', 'agents', 'rounds', 'timeout', 'transcript', 'briefs-file'];
+  const toggles = ['interactive', 'independent', 'dry-run', 'prompt-briefs'];
   const invalid = [...flags].find(([key, value]) =>
     !(valueFlags.includes(key) && value && !value.startsWith('-')) &&
     !(toggles.includes(key) && value === undefined));
@@ -146,32 +148,60 @@ async function discussCommand(argv: string[]): Promise<number> {
   const adapter = flags.get('adapter') ?? flags.get('a') ?? 'claude';
   const interactive = flags.has('interactive');
   const independent = flags.has('independent');
+  const promptBriefs = flags.has('prompt-briefs');
+  const briefsFile = flags.get('briefs-file');
   const topic = positionals.join(' ').trim();
   const within = (n: number, min: number, max: number) => Number.isInteger(n) && n >= min && n <= max;
   if (invalid || !topic || passthrough.length || !within(agents, 2, 8) || !within(rounds, 1, 5) ||
     !within(timeout, 1, 3600) || !Object.hasOwn(adapters, adapter) ||
-    (interactive && (independent || !process.stdin.isTTY))) {
+    (interactive && (independent || !process.stdin.isTTY)) || (promptBriefs && (!interactive || briefsFile))) {
     process.stderr.write(`Invalid discussion options. Interactive mode needs a terminal and a shared room.\n\n${DISCUSS_HELP}`);
     return 2;
   }
 
-  const options = { topic, rounds, independent, peers: Array.from({ length: agents }, (_, i) => `Peer ${i + 1}`) };
+  const peers = Array.from({ length: agents }, (_, i) => `Peer ${i + 1}`);
+  let briefs: string[] | undefined;
+  if (briefsFile) {
+    try {
+      const values: unknown = JSON.parse(readFileSync(resolve(briefsFile), 'utf8').replace(/^\uFEFF/, ''));
+      if (!Array.isArray(values) || values.length !== agents || values.some((v) => typeof v !== 'string')) {
+        throw new Error('invalid brief list');
+      }
+      briefs = values.map((v: string) => v.trim());
+    } catch {
+      process.stderr.write(`--briefs-file requires a readable JSON array of exactly ${agents} strings.\n`);
+      return 2;
+    }
+  }
   const model = flags.get('model') ?? flags.get('m');
-  const backend = discussionBackend(adapter, model, timeout * 1000, flags.has('dry-run'));
   const terminal = interactive ? createInterface({ input: process.stdin, output: process.stderr }) : null;
   const closed = terminal && new Promise<null>((done) => terminal.once('close', () => done(null)));
-  const askHuman = async () => {
+  const ask = async (question: string) => {
     if (!terminal || !closed) return null;
-    const answer = await Promise.race([closed, terminal.question('\nYour turn (Enter to skip, /stop to end): ')]);
+    const answer = await Promise.race([closed, terminal.question(question)]);
     return answer === null || answer.trim() === '/stop' ? null : answer;
   };
+  if (promptBriefs) {
+    briefs = [];
+    for (const peer of peers) {
+      const answer = await ask(`Private brief for ${peer} (Enter for none, /stop to cancel): `);
+      if (answer === null) {
+        terminal?.close();
+        return 0;
+      }
+      briefs.push(answer.trim());
+    }
+  }
+  const options = { topic, rounds, independent, peers, briefs };
+  let backend: ReturnType<typeof discussionBackend> | undefined;
   try {
+    backend = discussionBackend(adapter, model, timeout * 1000, flags.has('dry-run'));
     const transcript = openTranscript(options, adapter, model, flags.get('transcript'));
     process.stderr.write(`Transcript: ${transcript}\n`);
     const status = await runDiscussion(options, backend.respond, (message) => {
       writeTranscript(transcript, { type: 'message', ...message });
       process.stdout.write(`\n[${message.round}] ${message.speaker}: ${stripVTControlCharacters(message.text)}\n`);
-    }, terminal ? askHuman : undefined).catch((error) => {
+    }, terminal ? () => ask('\nYour turn (Enter to skip, /stop to end): ') : undefined).catch((error) => {
       writeTranscript(transcript, { type: 'end', status: 'failed' });
       throw error;
     });
@@ -179,7 +209,7 @@ async function discussCommand(argv: string[]): Promise<number> {
     return 0;
   } finally {
     terminal?.close();
-    backend.close();
+    backend?.close();
   }
 }
 
